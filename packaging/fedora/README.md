@@ -13,22 +13,26 @@ make install DESTDIR=$buildroot PREFIX=/usr ENABLE=0
 
 Pushing a `v*` tag runs [`.github/workflows/release.yml`](../../.github/workflows/release.yml):
 
-1. Builds the Fedora RPM (`make package-rpm` in Fedora 44)
-2. Creates a GitHub **Release** with `.rpm` / `.src.rpm` assets
+1. Builds the Fedora RPM in parallel for **Fedora 43, 44 and 45**
+   (`make package-rpm` in each release container)
+2. Creates a GitHub **Release** with all `.rpm` / `.src.rpm` assets
 3. Pushes the agent image to **GHCR** (`ghcr.io/<owner>/genesis`)
-4. Pushes the binary RPM as an OCI artifact (`ghcr.io/<owner>/genesis-rpm`)
+4. Pushes the binary RPMs as OCI artifacts (`ghcr.io/<owner>/genesis-rpm`),
+   both as an aggregate manifest and per-Fedora tags (`<version>-fc43`, …)
 
 ```bash
 git tag -a v0.1.2 -m "v0.1.2"
 git push origin v0.1.2
 ```
 
-Local dry-run (same Fedora 44 container as CI, no GitHub push):
+Local dry-run (same Fedora container matrix as CI, no GitHub push):
 
 ```bash
-docker run --rm -v "$PWD:/src" -w /src \
-  -e VERSION_MODE=tag -e VERSION=0.1.1 \
-  fedora:44 bash -lc './scripts/ci-package-rpm.sh'
+for fedora in 43 44 45; do
+  docker run --rm -v "$PWD:/src" -w /src \
+    -e VERSION_MODE=tag -e VERSION=0.1.1 \
+    "fedora:${fedora}" bash -lc './scripts/ci-package-rpm.sh'
+done
 ```
 
 ## Quick RPM build

@@ -165,5 +165,6 @@ make package-rpm
 # VERSION_MODE=tag make package-rpm   # exact git tag, no patch bump
 ```
 
-Pushing a `v*` tag builds the RPM in CI, creates a GitHub Release, and publishes
-GHCR packages (see [packaging/fedora/README.md](packaging/fedora/README.md)).
+Pushing a `v*` tag builds the RPMs for Fedora 43, 44 and 45 in CI, creates a
+GitHub Release, and publishes GHCR packages (see
+[packaging/fedora/README.md](packaging/fedora/README.md)).

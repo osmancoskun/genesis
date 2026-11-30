@@ -1,4 +1,4 @@
-# Tag push → build Fedora RPM + publish GitHub Release assets and GHCR package.
+# Tag push → build Fedora RPMs (43/44/45) + publish GitHub Release assets and GHCR packages.
 name: Release
 
 on:
@@ -14,8 +14,13 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  release:
+  rpm:
+    name: RPM (Fedora ${{ matrix.fedora }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: ["43", "44", "45"]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,9 +34,8 @@ jobs:
           ver="${tag#v}"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
-      - name: Build RPM (Fedora)
+      - name: Build RPM (Fedora ${{ matrix.fedora }})
         run: |
           set -euo pipefail
           docker run --rm \
@@ -40,15 +44,56 @@ jobs:
             -e VERSION="${{ steps.ver.outputs.version }}" \
             -e VERSION_MODE=tag \
             -e GOPROXY=https://proxy.golang.org,direct \
-            fedora:44 \
+            fedora:${{ matrix.fedora }} \
             bash -lc './scripts/ci-package-rpm.sh'
           sudo chown -R "$(id -u):$(id -g)" dist
+
+      - name: Collect RPM artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist/rpm-artifacts
+          find dist/rpm/RPMS dist/rpm/SRPMS -type f -name '*.rpm' -exec cp -v {} dist/rpm-artifacts/ \;
+          mapfile -t rpms < <(find dist/rpm-artifacts -type f -name '*.rpm' | sort)
+          if [[ "${#rpms[@]}" -eq 0 ]]; then
+            echo "no RPM artifacts found" >&2
+            exit 1
+          fi
+          printf 'RPMs (Fedora ${{ matrix.fedora }}):\n'
+          printf '  %s\n' "${rpms[@]}"
+
+      - name: Upload RPM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpm-fedora-${{ matrix.fedora }}
+          path: dist/rpm-artifacts/*.rpm
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: rpm
+    runs-on: ubuntu-latest
+    steps:
+      - name: Version from tag
+        id: ver
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          ver="${tag#v}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Download RPM artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rpm-fedora-*
+          path: dist/rpm-artifacts
+          merge-multiple: true
 
       - name: List RPM artifacts
         id: artifacts
         run: |
           set -euo pipefail
-          mapfile -t rpms < <(find dist/rpm/RPMS dist/rpm/SRPMS -type f -name '*.rpm' | sort)
+          mapfile -t rpms < <(find dist/rpm-artifacts -type f -name '*.rpm' | sort)
           if [[ "${#rpms[@]}" -eq 0 ]]; then
             echo "no RPM artifacts found" >&2
             exit 1
@@ -95,17 +140,37 @@ jobs:
             org.opencontainers.image.version=${{ steps.ver.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
 
-      - name: Push RPM to GHCR (OCI package)
+      - name: Push RPMs to GHCR (OCI package)
         run: |
           set -euo pipefail
-          # Binary package (not SRPM) as an OCI artifact under Packages.
-          rpm="$(find dist/rpm/RPMS -type f -name 'genesis-*.rpm' ! -name '*.src.rpm' | head -1)"
-          test -n "$rpm"
+          # Binary packages (not SRPMs) as OCI artifacts under Packages.
+          mapfile -t rpms < <(find dist/rpm-artifacts -type f -name 'genesis-*.rpm' ! -name '*.src.rpm' | sort)
+          if [[ "${#rpms[@]}" -eq 0 ]]; then
+            echo "no binary RPM artifacts found" >&2
+            exit 1
+          fi
           curl -fsSL https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz \
             | tar -xz oras
-          ./oras push "${{ steps.ver.outputs.image }}-rpm:${{ steps.ver.outputs.version }}" \
-            --artifact-type application/vnd.genesis.rpm.v1 \
-            "${rpm}:application/x-rpm"
-          ./oras push "${{ steps.ver.outputs.image }}-rpm:${{ steps.ver.outputs.tag }}" \
-            --artifact-type application/vnd.genesis.rpm.v1 \
-            "${rpm}:application/x-rpm"
+
+          # Aggregate artifact with every Fedora build (RPM filename keeps its fcNN dist tag).
+          for tag in "${{ steps.ver.outputs.version }}" "${{ steps.ver.outputs.tag }}"; do
+            args=()
+            for rpm in "${rpms[@]}"; do
+              args+=("${rpm}:application/x-rpm")
+            done
+            ./oras push "${{ steps.ver.outputs.image }}-rpm:${tag}" \
+              --artifact-type application/vnd.genesis.rpm.v1 \
+              "${args[@]}"
+          done
+
+          # Per-Fedora tags: <version>-fc43, <version>-fc44, <version>-fc45.
+          for rpm in "${rpms[@]}"; do
+            dist="$(basename "$rpm" | sed -n 's/.*\.\(fc[0-9][0-9]*\)\..*/\1/p')"
+            if [[ -z "$dist" ]]; then
+              echo "cannot determine Fedora dist tag from ${rpm}" >&2
+              exit 1
+            fi
+            ./oras push "${{ steps.ver.outputs.image }}-rpm:${{ steps.ver.outputs.version }}-${dist}" \
+              --artifact-type application/vnd.genesis.rpm.v1 \
+              "${rpm}:application/x-rpm"
+          done
