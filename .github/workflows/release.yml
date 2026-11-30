@@ -73,6 +73,9 @@ jobs:
     needs: rpm
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Version from tag
         id: ver
         run: |
